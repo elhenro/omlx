@@ -245,6 +245,43 @@ def test_one_row_moe_block_matches_composed_combine(monkeypatch, seed):
     assert _same_bits(actual, expected)
 
 
+def test_vlm_router_failure_falls_back_to_original(monkeypatch):
+    from types import SimpleNamespace
+
+    from mlx_vlm.models.qwen3_5_moe.language import Qwen3_5MoeSparseMoeBlock
+    from omlx.patches import qwen35_moe_router as router
+
+    assert router.apply_qwen35_moe_router_patch()
+    vcls = Qwen3_5MoeSparseMoeBlock
+    wrapper = vcls.__call__
+    original = getattr(wrapper, "_omlx_router_original", None)
+    if original is None:
+        wrapper = getattr(wrapper, "_omlx_routed_decode_original", wrapper)
+        original = wrapper._omlx_router_original
+    block = Qwen3_5MoeSparseMoeBlock(
+        SimpleNamespace(
+            hidden_size=64,
+            moe_intermediate_size=64,
+            shared_expert_intermediate_size=64,
+            num_experts=256,
+            num_experts_per_tok=8,
+            norm_topk_prob=True,
+        )
+    )
+    block.set_dtype(mx.bfloat16)
+    x = mx.random.normal((1, 1, 64)).astype(mx.bfloat16)
+    expected = original(block, x)
+    mx.eval(expected)
+    monkeypatch.setattr(
+        router,
+        "fused_router_topk",
+        lambda *args: (_ for _ in ()).throw(RuntimeError("router failed")),
+    )
+    actual = wrapper(block, x)
+    mx.eval(actual)
+    assert mx.array_equal(actual, expected).item()
+
+
 def _near_tie_logits(kind, experts, seed):
     """Router logits whose probabilities tie or sit one bf16 ulp apart."""
     mx.random.seed(seed)

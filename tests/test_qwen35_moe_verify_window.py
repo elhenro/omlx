@@ -288,6 +288,22 @@ def test_router_ties_and_high_experts(engaged):
         block.gate.weight = weight  # The block stays cached for later tests.
 
 
+def test_router_failure_falls_back_to_the_composed_verifier(monkeypatch, engaged):
+    block = _block(0)
+    x = _inputs(8, 1)
+    old = _verify(block, x, window=False)
+
+    monkeypatch.setattr(routed, "_topk_folds", lambda plan, logits: False)
+    monkeypatch.setattr(
+        routed,
+        "softmax_topk_rows",
+        lambda *args: (_ for _ in ()).throw(RuntimeError("router failed")),
+    )
+    out = _verify(block, x, window=True)
+    assert engaged[-1] is False
+    assert _same_bits(out, old)
+
+
 def test_kernel_failure_falls_back_to_the_composed_verifier(monkeypatch, engaged):
     block = _block(0)
     x = _inputs(8, 1)
