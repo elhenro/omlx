@@ -2502,9 +2502,10 @@ def _call_backbone(
     inputs: Any,
     cache: List[Any],
     n_confirmed: int = 0,
+    sampled: bool = False,
 ) -> Tuple[Any, Any, Optional[list]]:
     """Backbone forward without layer captures; see ``_call_backbone_impl``."""
-    return _call_backbone_impl(model, inputs, cache, n_confirmed, None)[:3]
+    return _call_backbone_impl(model, inputs, cache, n_confirmed, None, sampled)[:3]
 
 
 def _call_backbone_captured(
@@ -2521,7 +2522,11 @@ def _call_backbone_captured(
     plain forward keeps one entry point.
     """
     if not capture_layer_ids:
-        if n_confirmed:
+        if sampled:
+            plain = _call_backbone(
+                model, inputs, cache, n_confirmed=n_confirmed, sampled=True
+            )
+        elif n_confirmed:
             plain = _call_backbone(model, inputs, cache, n_confirmed=n_confirmed)
         else:
             plain = _call_backbone(model, inputs, cache)

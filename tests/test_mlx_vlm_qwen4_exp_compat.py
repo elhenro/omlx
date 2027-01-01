@@ -134,6 +134,13 @@ def test_a_live_window_uses_multi_row_kernels_only_within_the_sparse_budget(monk
     assert model._omlx_mtp_sampled_multi_row(8, caches)
 
 
+def test_gen15_sampled_verify_stays_row_exact(monkeypatch):
+    monkeypatch.setattr(qwen4_language, "is_nax_available", lambda: False)
+    assert qwen4_language._sampled_multi_row_min_rows(15) == float("inf")
+    assert qwen4_language._sampled_multi_row_min_rows(14) == 6
+    assert qwen4_language._sampled_multi_row_min_rows(16) == float("inf")
+
+
 def test_qwen4_exp_compat_registers_model_and_media_formatter():
     assert compat.apply_mlx_vlm_qwen4_exp_compat_patch() in {True, False}
     from mlx_vlm.models import qwen4_exp

@@ -2461,6 +2461,10 @@ class TestRowExactVerifyGate:
         bg._call_backbone_impl(_Model(), inputs, [], 1, None, sampled=True)
         assert calls[0] == (True, armed and rows < 6)
 
+        calls.clear()
+        bg._call_backbone_captured(_Model(), inputs, [], 1, None, sampled=True)
+        assert calls[0] == (True, armed and rows < 6)
+
 
 class TestPreLoadPatchDispatch:
     def test_dispatch_skips_when_mtp_disabled(self, tmp_path):
