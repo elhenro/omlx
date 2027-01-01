@@ -431,6 +431,7 @@ class ModelSettings:
         turboquant_kv_scheme: Cache format: "turboquant", "affine4", or "affine8".
         turboquant_kv_bits: Cache bit depth (2/2.5/3/3.5/4/6/8); affine formats require their named depth.
         turboquant_skip_last: Skip last KVCache layer to prevent corruption.
+        compile_decoder_layers: Qwen4 MoE decode compilation: "off" or "auto".
         qwen35_ane_prefill_enabled: Enable ANE/GPU prompt processing for a
             supported model. Model metadata selects the implementation.
         qwen35_ane_prefill_sequence_length: Compiled ANE prompt block size.
@@ -568,6 +569,9 @@ class ModelSettings:
     # through mmap. The runtime may force this on when resident loading cannot
     # fit under the configured model-memory ceiling but mmap loading can.
     qwen4_ple_ssd_offload: bool = False
+    # Qwen4 MoE backbone: "auto" compiles the 40 decoder layer bodies after
+    # the fused-MoE warm-up, "off" keeps the uncompiled path.
+    compile_decoder_layers: str = "off"
     deepseek_v41_engram_ssd_offload: bool = False
     hy4_engram_ssd_offload: bool = False
     # DeepSeek V4.1 CED: during prefill the decoder half only forwards the
@@ -754,6 +758,8 @@ class ModelSettings:
             and self.max_concurrent_requests < 1
         ):
             raise ValueError("max_concurrent_requests must be at least 1")
+        if self.compile_decoder_layers not in ("off", "auto"):
+            raise ValueError("compile_decoder_layers must be 'off' or 'auto'")
         if a8_prefill_on(self) and self.a8_prefill_min_tokens < 1:
             raise ValueError("a8_prefill_min_tokens must be at least 1")
         # Both accelerate the same Qwen3.5 prefill projections by wrapping

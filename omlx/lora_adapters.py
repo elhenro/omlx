@@ -41,6 +41,7 @@ from .patches.mistral_large5.release import (
     rename,
 )
 from .patches.qwen35_verify_qmm import is_row_exact_armed
+from .patches.qwen4_layer_compile import invalidate_qwen4_layer_compile
 
 CONFIG_FILE = "adapter_config.json"
 PEFT_WEIGHTS = "adapter_model.safetensors"
@@ -682,6 +683,7 @@ def apply_adapter(model: nn.Module, path: str | Path) -> int:
     # oQh fused MLPs call matmul_rotated on their projections, which a wrapper lacks.
     oqh_runtime.release_wrapped(model)
     mx.eval([(entry[3], entry[4]) for entry in plan + sidecars])
+    invalidate_qwen4_layer_compile(model)
     return len(plan) + len(sidecars)
 
 
@@ -759,6 +761,7 @@ class AdapterSwitch:
             for state in _KIMI_STATE:
                 if _holds(module, state):
                     setattr(module, state, None)
+        invalidate_qwen4_layer_compile(self._model)
         self._selected = adapter
 
 
@@ -804,4 +807,5 @@ def apply_adapter_set(
         list(updates.values()),
         list(segments.values()),
     )
+    invalidate_qwen4_layer_compile(model)
     return switch, errors

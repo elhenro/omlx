@@ -68,6 +68,7 @@ MODEL_SPECIFIC_PROFILE_FIELDS = (
     "qwen35_ane_prefill_causal_pipeline",
     "qwen35_ane_prefill_attn_mlp_fraction",
     "qwen35_ane_prefill_attn_q_gate",
+    "compile_decoder_layers",
     "a8_prefill_enabled",
     "a8_prefill_min_tokens",
     "moe_expert_offload_enabled",

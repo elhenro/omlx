@@ -3180,6 +3180,28 @@ class VLMBatchedEngine(BaseEngine):
                 )
 
         if (
+            self.model_type == "qwen4_moe"
+            and getattr(self._model_settings, "compile_decoder_layers", "off")
+            == "auto"
+            and not getattr(self, "_moe_offload_wrapped", 0)
+        ):
+            try:
+                from ..patches.qwen4_layer_compile import (
+                    apply_qwen4_layer_compile_patch,
+                )
+
+                compiled_layers = apply_qwen4_layer_compile_patch(self._vlm_model)
+                logger.info(
+                    "Qwen4 decoder layer compile: %d backbone layers enabled",
+                    compiled_layers,
+                )
+            except Exception:
+                logger.info(
+                    "Qwen4 decoder layer compile unavailable; using uncompiled path",
+                    exc_info=True,
+                )
+
+        if (
             getattr(self._model_settings, "qwen35_ragged_decode_fallback_enabled", True)
             is not False
         ):
