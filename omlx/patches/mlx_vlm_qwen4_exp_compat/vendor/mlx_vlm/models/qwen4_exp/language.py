@@ -7139,9 +7139,15 @@ class Qwen4ExpMTPModule(nn.Module):
         return self.hyper_connection_mixer(hidden_states), hidden_states
 
 
-_SAMPLED_MULTI_ROW_FROM = (
-    6 if is_nax_available() or 0 < get_apple_gpu_generation() < 15 else math.inf
-)
+def _sampled_multi_row_min_rows(generation: int) -> int | float:
+    if is_nax_available() or 0 < generation < 15:
+        return 6
+    if generation == 15:
+        return 2
+    return math.inf
+
+
+_SAMPLED_MULTI_ROW_FROM = _sampled_multi_row_min_rows(get_apple_gpu_generation())
 
 
 class LanguageModel(Qwen3_5LanguageModel):

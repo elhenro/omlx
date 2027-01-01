@@ -134,6 +134,87 @@ def test_a_live_window_uses_multi_row_kernels_only_within_the_sparse_budget(monk
     assert model._omlx_mtp_sampled_multi_row(8, caches)
 
 
+def test_gen15_sampled_verify_starts_multi_row_at_two_rows(monkeypatch):
+    monkeypatch.setattr(qwen4_language, "is_nax_available", lambda: False)
+    assert qwen4_language._sampled_multi_row_min_rows(15) == 2
+    assert qwen4_language._sampled_multi_row_min_rows(14) == 6
+    assert qwen4_language._sampled_multi_row_min_rows(16) == float("inf")
+
+
+def test_greedy_verify_stays_row_exact_while_sampled_takes_multi_row(monkeypatch):
+    from omlx.patches.mlx_lm_mtp import batch_generator as bg
+
+    config = _tiny_config()
+    model = qwen4_language.LanguageModel(config.text_config, config)
+    cache = model.make_cache()
+    model(mx.array([[2, 3, 4]], dtype=mx.int32), cache=cache)
+    monkeypatch.setattr(qwen4_language, "_SAMPLED_MULTI_ROW_FROM", 2)
+
+    # Greedy passes sampled_rows=0 and must stay on one-row decode arithmetic.
+    assert bg._row_exact_verify(model, 0, cache) is True
+    assert bg._row_exact_verify(model, 1, cache) is True
+    assert bg._row_exact_verify(model, 2, cache) is False
+
+
+def test_sampled_verify_matches_row_exact_on_synthetic_qwen4_block(monkeypatch):
+    from omlx.patches import qwen35_verify_qmm
+
+    config = _tiny_config()
+    text = config.text_config
+    text.hidden_size = 64
+    text.moe_intermediate_size = 32
+    text.shared_expert_intermediate_size = 32
+    text.indexer_head_dim = 16
+    text.indexer_budget = 8
+    text.indexer_compress_ratio = 2
+    mx.random.seed(1)
+    model = qwen4_language.LanguageModel(text, config)
+    model.set_dtype(mx.bfloat16)
+    nn.quantize(
+        model,
+        group_size=32,
+        bits=4,
+        class_predicate=lambda _, module: (
+            isinstance(module, nn.Linear) and module.weight.shape[1] % 32 == 0
+        ),
+    )
+    mx.eval(model.parameters())
+    qwen35_verify_qmm.apply_verify_qmm_patch()
+
+    calls = []
+    original = row_exact_qmv.quantized_linear
+
+    def recorded(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(row_exact_qmv, "quantized_linear", recorded)
+    outputs = {}
+    counts = {}
+    for exact in (True, False):
+        calls.clear()
+        cache = model.make_cache()
+        model(mx.array([[2, 3, 4]], dtype=mx.int32), cache=cache)
+        qwen35_verify_qmm.set_verify_qmm_armed(True, row_exact=exact)
+        try:
+            out = model(
+                mx.array([[5, 6]], dtype=mx.int32),
+                cache=cache,
+                return_hidden=True,
+            )
+            mx.eval(out.logits, out.hidden_states)
+            outputs[exact] = out.logits
+            counts[exact] = len(calls)
+        finally:
+            qwen35_verify_qmm.set_verify_qmm_armed(False)
+
+    assert counts[True] > 0
+    assert counts[False] == 0
+    assert mx.array_equal(
+        outputs[True].view(mx.uint16), outputs[False].view(mx.uint16)
+    ).item()
+
+
 def test_qwen4_exp_compat_registers_model_and_media_formatter():
     assert compat.apply_mlx_vlm_qwen4_exp_compat_patch() in {True, False}
     from mlx_vlm.models import qwen4_exp
