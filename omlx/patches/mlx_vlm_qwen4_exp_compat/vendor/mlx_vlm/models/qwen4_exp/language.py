@@ -7140,10 +7140,10 @@ class Qwen4ExpMTPModule(nn.Module):
 
 
 def _sampled_multi_row_min_rows(generation: int) -> int | float:
+    # Gen 15 stays row-exact: real-model 8k gate showed sampled multi-row
+    # slower than row-exact at rows=2.
     if is_nax_available() or 0 < generation < 15:
         return 6
-    if generation == 15:
-        return 2
     return math.inf
 
 
