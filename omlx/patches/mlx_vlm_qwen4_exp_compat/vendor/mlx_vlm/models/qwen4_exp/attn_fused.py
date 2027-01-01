@@ -40,7 +40,9 @@ from omlx.patches import live_rows
 
 logger = logging.getLogger(__name__)
 
+# Manual kill switch; failed tiny probes are latched per layout signature.
 _DISABLED = False
+_FAILED: set[tuple] = set()
 MAX_ROWS = 16
 # MLX's vector SDPA: one pass below this many keys on 'd'/'s' GPUs.
 _TWO_PASS_KEYS = 1024
@@ -689,9 +691,8 @@ def prep_ready(
 ) -> bool:
     """Whether ``prep_qk`` serves this layout, on any GPU: head dim 256 (the
     RMS layout) and an even rotary width within it. Each specialization runs
-    once on tiny inputs first; a compile or launch failure turns the kernels
-    off."""
-    global _DISABLED
+    once on tiny inputs first; a compile or launch failure turns that
+    specialization off."""
     if _DISABLED:
         return False
     if (
@@ -704,10 +705,12 @@ def prep_ready(
     signature = ("prep", dtype, heads, kv_heads, head_dim, rotary_dim, pos_ndim)
     if signature in _READY:
         return True
+    if signature in _FAILED:
+        return False
     try:
         mx.eval(*_tiny_prep(dtype, heads, kv_heads, head_dim, rotary_dim, pos_ndim))
     except Exception:
-        _DISABLED = True
+        _FAILED.add(signature)
         logger.warning(
             "Qwen4 fused attention kernels failed; using the MLX path", exc_info=True
         )
@@ -716,12 +719,16 @@ def prep_ready(
     return True
 
 
+def reset_failures() -> None:
+    _FAILED.clear()
+
+
 def ready(dtype, heads: int, kv_heads: int, head_dim: int, rotary_dim: int, pos_ndim: int) -> bool:
     """Whether the decode kernels serve this layout: ``prep_ready``'s, and
     the one-pass chains need the query heads of a KV head in pairs, the
     transcribed plans 12+ of them on a 'd' GPU. Each specialization runs once
-    on tiny inputs first; a compile or launch failure turns the kernels off."""
-    global _DISABLED
+    on tiny inputs first; a compile or launch failure turns that
+    specialization off."""
     if _gpu_class() != "d" or _thread_limited_gpu() or not prep_ready(
         dtype, heads, kv_heads, head_dim, rotary_dim, pos_ndim
     ):
@@ -732,6 +739,8 @@ def ready(dtype, heads: int, kv_heads: int, head_dim: int, rotary_dim: int, pos_
     signature = (dtype, heads, kv_heads, head_dim, rotary_dim, pos_ndim)
     if signature in _READY:
         return True
+    if signature in _FAILED:
+        return False
     try:
         queries, keys = _tiny_prep(
             dtype, heads, kv_heads, head_dim, rotary_dim, pos_ndim
@@ -744,7 +753,7 @@ def ready(dtype, heads: int, kv_heads: int, head_dim: int, rotary_dim: int, pos_
         ]
         mx.eval(queries, keys, *outs)
     except Exception:
-        _DISABLED = True
+        _FAILED.add(signature)
         logger.warning("Qwen4 fused attention kernels failed; using the MLX path", exc_info=True)
         return False
     _READY.add(signature)

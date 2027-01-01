@@ -799,7 +799,9 @@ def decode_block_selection_scores_masks(
 # The partition count is MLX's rule for the GPU class, transcribed (and
 # verified) for the 'd' class and, above 8192 keys, the 's' class (below that
 # MLX's own kernel is as fast there); other GPUs keep MLX.
+# Manual kill switch; launch/template failures are latched per signature below.
 _DECODE_SDPA_DISABLED = False
+_DECODE_SDPA_FAILED: dict[tuple, str] = {}
 _DECODE_SDPA_KERNELS: tuple | None = None
 _DECODE_SDPA_VALIDATED: set[tuple] = set()
 _DECODE_SDPA_SCALES: dict[float, mx.array] = {}
@@ -984,7 +986,7 @@ def masked_decode_sdpa(
     mask=mask)`` for one decode row with a bool key mask, bit for bit, visiting
     only the unmasked keys; None where MLX's kernel plan is not transcribed."""
 
-    global _DECODE_SDPA_DISABLED, _DECODE_SDPA_KERNELS
+    global _DECODE_SDPA_KERNELS
     if _DECODE_SDPA_DISABLED:
         return None
     if queries.ndim != 4 or keys.ndim != 4 or values.ndim != 4 or mask.ndim != 4:
@@ -1009,6 +1011,10 @@ def masked_decode_sdpa(
     gqa_factor = query_heads // kv_heads
     blocks = _two_pass_blocks(gqa_factor * rows, key_len)
     if blocks is None:
+        return None
+    dtype = queries.dtype
+    signature = ("row", dtype, head_dim, gqa_factor, blocks)
+    if signature in _DECODE_SDPA_FAILED:
         return None
     try:
         kernels = _DECODE_SDPA_KERNELS
@@ -1041,7 +1047,6 @@ def masked_decode_sdpa(
                     scale_array = mx.array([scale], dtype=mx.float32)
                     mx.eval(scale_array)
                     _DECODE_SDPA_SCALES[scale] = scale_array
-        dtype = queries.dtype
         partials, sums, maxs = pass_1(
             inputs=[queries, keys, values, mask, scale_array],
             template=[("T", dtype), ("D", head_dim), ("V", head_dim), ("BLOCKS", blocks)],
@@ -1062,15 +1067,14 @@ def masked_decode_sdpa(
             output_shapes=[(1, query_heads, 1, head_dim)],
             output_dtypes=[dtype],
         )[0]
-        signature = (dtype, head_dim, gqa_factor, blocks)
         if signature not in _DECODE_SDPA_VALIDATED:
             with _DECODE_SDPA_LOCK:
                 if signature not in _DECODE_SDPA_VALIDATED:
                     mx.eval(output)
                     _DECODE_SDPA_VALIDATED.add(signature)
         return output
-    except Exception:
-        _DECODE_SDPA_DISABLED = True
+    except Exception as exc:
+        _DECODE_SDPA_FAILED[signature] = str(exc)
         return None
 
 
@@ -1301,7 +1305,7 @@ def masked_decode_sdpa_rows(
     partition boundary or MLX's plan is not transcribed.
     """
 
-    global _DECODE_SDPA_DISABLED, _DECODE_SDPA_ROWS_KERNELS
+    global _DECODE_SDPA_ROWS_KERNELS
     if _DECODE_SDPA_DISABLED:
         return None
     if queries.ndim != 4 or keys.ndim != 4 or values.ndim != 4 or masks.ndim != 2:
@@ -1329,6 +1333,10 @@ def masked_decode_sdpa_rows(
     gqa_factor = query_heads // kv_heads
     blocks = _two_pass_blocks_rows(gqa_factor, past_len + 1)
     if blocks is None or _two_pass_blocks_rows(gqa_factor, n_last) != blocks:
+        return None
+    dtype = queries.dtype
+    signature = ("rows", dtype, head_dim, gqa_factor, blocks)
+    if signature in _DECODE_SDPA_FAILED:
         return None
     try:
         kernels = _DECODE_SDPA_ROWS_KERNELS
@@ -1365,7 +1373,6 @@ def masked_decode_sdpa_rows(
                     scale_array = mx.array([scale], dtype=mx.float32)
                     mx.eval(scale_array)
                     _DECODE_SDPA_SCALES[scale] = scale_array
-        dtype = queries.dtype
         rpb = _DECODE_SDPA_ROWS_RPB
         nrg = (rows + rpb - 1) // rpb
         partials, sums, maxs = pass_1(
@@ -1394,16 +1401,29 @@ def masked_decode_sdpa_rows(
             output_shapes=[(1, rows, query_heads * head_dim)],
             output_dtypes=[dtype],
         )[0]
-        signature = ("rows", dtype, head_dim, gqa_factor, blocks)
         if signature not in _DECODE_SDPA_VALIDATED:
             with _DECODE_SDPA_LOCK:
                 if signature not in _DECODE_SDPA_VALIDATED:
                     mx.eval(output)
                     _DECODE_SDPA_VALIDATED.add(signature)
         return output
-    except Exception:
-        _DECODE_SDPA_DISABLED = True
+    except Exception as exc:
+        _DECODE_SDPA_FAILED[signature] = str(exc)
         return None
+
+
+def reset_failures() -> None:
+    global _DECODE_SELECT_DISABLED, _DECODE_SDPA_DISABLED
+    global _NATIVE_QSA_SCORE_DISABLED, _NATIVE_QSA_TOPK_DISABLED
+    global _NATIVE_QSA_MAIN_DISABLED, _NAX_QSA_MAIN_DISABLED
+    _DECODE_SELECT_DISABLED = False
+    _DECODE_SDPA_DISABLED = False
+    _NATIVE_QSA_SCORE_DISABLED = False
+    _NATIVE_QSA_TOPK_DISABLED = False
+    _NATIVE_QSA_MAIN_DISABLED = False
+    _NAX_QSA_MAIN_DISABLED = False
+    _DECODE_SELECT_FAILED.clear()
+    _DECODE_SDPA_FAILED.clear()
 
 
 _TOKEN_MAJOR_MIN_QUERIES = 32
