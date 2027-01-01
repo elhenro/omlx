@@ -2521,11 +2521,8 @@ def _call_backbone_captured(
     plain forward keeps one entry point.
     """
     if not capture_layer_ids:
-        if n_confirmed:
-            plain = _call_backbone(model, inputs, cache, n_confirmed=n_confirmed)
-        else:
-            plain = _call_backbone(model, inputs, cache)
-        return (*plain, None)
+        plain = _call_backbone_impl(model, inputs, cache, n_confirmed, None, sampled)
+        return (*plain[:3], None)
     return _call_backbone_impl(
         model, inputs, cache, n_confirmed, capture_layer_ids, sampled
     )
