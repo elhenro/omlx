@@ -7230,7 +7230,8 @@ class LanguageModel(Qwen3_5LanguageModel):
     # Lightning MTP verify rows reproduce one-row decode arithmetic, so
     # greedy MTP output equals MTP-off output (batch_generator._row_exact_verify).
     _omlx_mtp_row_exact_verify = True
-    _omlx_mtp_wide_copy_rows = 512
+    _omlx_mtp_max_verify_rows = 16
+    _omlx_mtp_wide_copy_rows = 16
 
     def __init__(self, args: TextConfig, config: ModelConfig = None):
         nn.Module.__init__(self)

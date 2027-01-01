@@ -6823,6 +6823,31 @@ def test_context_copy_width_follows_the_targets_verify_window(family, width):
     assert copied == source[107 : 107 + width]
 
 
+def test_qwen4_sampled_context_copy_window_stays_within_row_exact_limit():
+    """Sampled Qwen4 reports the 16-row verify cap, including after whole copies."""
+    source = list(range(1000, 1300))
+    history = source + source[:100]
+    model = _model("qwen4")
+    gen_batch = SimpleNamespace(
+        model=model,
+        tokens=[history],
+        max_tokens=[10000],
+        _num_tokens=[0],
+        samplers=[SimpleNamespace(temp=1.0)],
+        fallback_sampler=None,
+    )
+    state = SimpleNamespace(context_copy=None, batch_rows=1)
+    assert not bg._is_greedy(gen_batch)
+    widths = []
+    for _ in range(3):
+        copied = bg._context_copy_drafts(gen_batch, state, [])
+        widths.append(len(copied))
+        assert len(copied) + 1 <= context_copy.MAX_COPY + 1
+        state.context_copy.observe(len(copied), len(copied))
+        gen_batch.tokens = [gen_batch.tokens[0] + copied]
+    assert widths[-1] == context_copy.MAX_COPY
+
+
 @pytest.mark.parametrize(
     "cap, block, width", [(16, 7, 15), (None, 7, 7), (16, 8, 15), (None, 8, 8)]
 )
@@ -6875,13 +6900,13 @@ def test_block_drafter_widens_after_one_matched_window(short_match, width):
 @pytest.mark.parametrize(
     "temp, rows, align, own_verify, widths",
     [
-        (0.7, 1, 0, False, [15, 63, 255, 511, 511]),
-        (0.7, 1, 2048, False, [15, 63, 255, 511, 228]),
+        (0.7, 1, 0, False, [15] * 5),
+        (0.7, 1, 2048, False, [15] * 5),
         (0.0, 1, 0, False, [15] * 5),
-        (0.7, 4, 0, False, [15, 31, 31, 31, 31]),
-        (0.0, 4, 0, False, [15, 31, 31, 31, 31]),
+        (0.7, 4, 0, False, [15] * 5),
+        (0.0, 4, 0, False, [15] * 5),
         (0.7, 32, 0, False, [15] * 5),
-        (0.7, 4, 0, True, [15, 31, 31, 31, 31]),
+        (0.7, 4, 0, True, [15] * 5),
         (0.0, 4, 0, True, [15] * 5),
     ],
 )
