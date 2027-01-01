@@ -172,6 +172,18 @@ def is_applied() -> bool:
     return _APPLIED
 
 
+def reset_qwen4_fast_path_failures() -> None:
+    """Clear per-process fused-path failure latches on a model load/reload."""
+    from .. import qwen35_moe_routed_decode
+
+    qwen35_moe_routed_decode.reset_failures()
+    from mlx_vlm.models.qwen4_exp import attn_fused, hc_fused, qsa_fast
+
+    attn_fused.reset_failures()
+    hc_fused.reset_failures()
+    qsa_fast.reset_failures()
+
+
 def configure_qwen4_exp_runtime(
     model_path: str | Path,
     mode: str | None = None,
@@ -186,6 +198,7 @@ def configure_qwen4_exp_runtime(
         configure_ple_runtime,
     )
 
+    reset_qwen4_fast_path_failures()
     resolved = configure_ple_runtime(model_path, mode=mode)
     mtp_runtime = configure_mtp_runtime(
         model_path, enabled=mtp_enabled, head_kv_bits=mtp_head_kv_bits

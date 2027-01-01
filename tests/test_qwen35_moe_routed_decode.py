@@ -38,6 +38,8 @@ def _patched_block(monkeypatch):
     original = getattr(call, "_omlx_routed_decode_original", call)
     monkeypatch.setattr(routed, "_DISABLED", False)
     monkeypatch.setattr(routed, "_PROVEN", False)
+    monkeypatch.setattr(routed, "_FAILED", {})
+    monkeypatch.setattr(routed, "_WINDOW_FAILED", {})
     cls.__call__ = original
     if "_omlx_routed_decode" in cls.__dict__:
         delattr(cls, "_omlx_routed_decode")
@@ -461,8 +463,48 @@ def test_kernel_failure_falls_back_once(monkeypatch):
     out = block(x)
     mx.eval(ref, out)
     assert _same_bits(ref, out)
-    assert routed._DISABLED
+    assert not routed._DISABLED
+    assert routed._FAILED
     assert routed.routed_decode_plan(block, x) is None
+
+
+def test_failure_latches_only_failed_plan_signature(monkeypatch):
+    first = _block(1024, 320)
+    second = _block(2048, 512)
+    x1 = mx.random.normal((1, 1, 1024)).astype(mx.bfloat16)
+    x2 = mx.random.normal((1, 1, 2048)).astype(mx.bfloat16)
+    original = routed.routed_decode
+
+    def selective(plan, *args, **kwargs):
+        if plan.hidden == 1024:
+            raise RuntimeError("broken shape")
+        return original(plan, *args, **kwargs)
+
+    monkeypatch.setattr(routed, "routed_decode", selective)
+    out1 = first(x1)
+    mx.eval(out1)
+    assert routed.routed_decode_plan(first, x1) is None
+    assert len(routed._FAILED) == 1
+
+    routed._DISABLED = True
+    reference = second(x2)
+    mx.eval(reference)
+    routed._DISABLED = False
+    out2 = second(x2)
+    mx.eval(out2)
+    assert _same_bits(reference, out2)
+    assert len(routed._FAILED) == 1
+
+    base = routed.routed_decode_plan(second, x2)
+    assert base is not None
+    alt = base._replace(grouped_formats=("different",))
+    assert routed._plan_signature(alt)[:-1] == routed._plan_signature(base)[:-1]
+    assert routed._plan_signature(alt) != routed._plan_signature(base)
+    routed._FAILED[routed._plan_signature(base)] = "broken shape"
+    assert routed.routed_decode_plan(second, x2) is None
+    fresh = _block(2048, 512)
+    monkeypatch.setattr(routed, "_build_plan", lambda block: alt)
+    assert routed.routed_decode_plan(fresh, x2) == alt
 
 
 def test_apply_requires_the_fused_router(_patched_block):
