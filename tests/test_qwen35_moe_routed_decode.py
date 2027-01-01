@@ -447,6 +447,26 @@ def test_block_without_gate_up_fusion_is_not_routed():
     assert routed.routed_decode_plan(block, x) is None
 
 
+def test_router_error_falls_back_to_original(monkeypatch):
+    block = _block(1024, 320)
+    x = mx.random.normal((1, 1, 1024)).astype(mx.bfloat16)
+    routed._DISABLED = True
+    ref = block(x)
+    mx.eval(ref)
+    routed._DISABLED = False
+
+    monkeypatch.setattr(routed, "_topk_folds", lambda plan, logits: False)
+    monkeypatch.setattr(routed, "softmax_topk_row", lambda *args: None)
+    monkeypatch.setattr(
+        routed,
+        "fused_router_topk",
+        lambda *args: (_ for _ in ()).throw(RuntimeError("router failed")),
+    )
+    out = block(x)
+    mx.eval(out)
+    assert _same_bits(ref, out)
+
+
 def test_kernel_failure_falls_back_once(monkeypatch):
     block = _block(1024, 320)
     x = mx.random.normal((1, 1, 1024)).astype(mx.bfloat16)

@@ -1263,22 +1263,26 @@ def routed_verify_window(block, x):
     ):
         return None
     x = x.reshape(rows, hidden)
-    if plan.router_logits is not None:
-        logits = plan.router_logits(x)
-    elif rows == 1:
-        logits = gate(x)
-    else:
-        # Stock quantized_matmul changes kernels with the row count.
-        logits = row_exact_linear(gate, x)
-    folded = _topk_folds(plan, logits)
-    if not folded:
-        routing = softmax_topk_rows(logits, plan.top_k, WINDOW_MAX_ROWS)
-        if routing is None:
-            routing = fused_router_topk(mx.softmax(logits, axis=-1, precise=True), plan.top_k)
-        inds, scores = routing
     try:
+        if plan.router_logits is not None:
+            logits = plan.router_logits(x)
+        elif rows == 1:
+            logits = gate(x)
+        else:
+            # Stock quantized_matmul changes kernels with the row count.
+            logits = row_exact_linear(gate, x)
+        folded = _topk_folds(plan, logits)
+        if not folded:
+            routing = softmax_topk_rows(logits, plan.top_k, WINDOW_MAX_ROWS)
+            if routing is None:
+                routing = fused_router_topk(
+                    mx.softmax(logits, axis=-1, precise=True), plan.top_k
+                )
+            inds, scores = routing
         if folded:
-            y = (routed_decode_logits if rows == 1 else routed_window_logits)(plan, x, logits)
+            y = (routed_decode_logits if rows == 1 else routed_window_logits)(
+                plan, x, logits
+            )
         elif rows == 1:
             y = routed_decode(plan, x, inds, scores)
         else:
@@ -1383,26 +1387,28 @@ def apply_qwen35_moe_routed_decode_patch() -> bool:
                 return y.reshape(x.shape)
         if plan is None or not router_eligible(x, self.num_experts):
             return orig_call(self, x)
-        shared = shared_gate = None
-        if not plan.fold:
-            # Children by item: this runs for every MoE layer of every decode step.
-            shared = self["shared_expert"](x)
-            shared_gate = self["shared_expert_gate"](x)
-            if shared.dtype != x.dtype or shared_gate.dtype != x.dtype:
-                return orig_call(self, x)
-        if plan.router_logits is not None:
-            logits = plan.router_logits(x)
-        else:
-            logits = self["gate"](x)
-        folded = _topk_folds(plan, logits)
-        if not folded:
-            routing = softmax_topk_row(logits, self.top_k)
-            if routing is None:
-                routing = fused_router_topk(mx.softmax(logits, axis=-1, precise=True), self.top_k)
-            inds, scores = routing
-            if scores.dtype != x.dtype:
-                return orig_call(self, x)
         try:
+            shared = shared_gate = None
+            if not plan.fold:
+                # Children by item: this runs for every MoE layer of every decode step.
+                shared = self["shared_expert"](x)
+                shared_gate = self["shared_expert_gate"](x)
+                if shared.dtype != x.dtype or shared_gate.dtype != x.dtype:
+                    return orig_call(self, x)
+            if plan.router_logits is not None:
+                logits = plan.router_logits(x)
+            else:
+                logits = self["gate"](x)
+            folded = _topk_folds(plan, logits)
+            if not folded:
+                routing = softmax_topk_row(logits, self.top_k)
+                if routing is None:
+                    routing = fused_router_topk(
+                        mx.softmax(logits, axis=-1, precise=True), self.top_k
+                    )
+                inds, scores = routing
+                if scores.dtype != x.dtype:
+                    return orig_call(self, x)
             if folded:
                 y = routed_decode_logits(plan, x, logits, shared, shared_gate)
             else:

@@ -712,14 +712,25 @@ def _ensure_vlm_verify_patch() -> None:
             and router_eligible(x, feed_forward.num_experts, VERIFY_MAX_ROWS)
         ):
             return original(self, feed_forward, x)
-        gates = mx.softmax(self._linear(feed_forward.gate, x), axis=-1, precise=True)
-        indices, scores = fused_router_topk(gates, feed_forward.top_k)
-        shared = self._feed_forward(feed_forward.shared_expert, x)
-        shared = mx.sigmoid(self._linear(feed_forward.shared_expert_gate, x)) * shared
-        routed = self._switch_glu(feed_forward.switch_mlp, x, indices)
-        return (routed * scores[..., None]).sum(axis=-2) + shared
+        try:
+            gates = mx.softmax(
+                self._linear(feed_forward.gate, x), axis=-1, precise=True
+            )
+            indices, scores = fused_router_topk(gates, feed_forward.top_k)
+            shared = self._feed_forward(feed_forward.shared_expert, x)
+            shared = (
+                mx.sigmoid(self._linear(feed_forward.shared_expert_gate, x)) * shared
+            )
+            routed = self._switch_glu(feed_forward.switch_mlp, x, indices)
+            return (routed * scores[..., None]).sum(axis=-2) + shared
+        except Exception:
+            logger.warning(
+                "fused MoE verifier router failed; composed fallback", exc_info=True
+            )
+            return original(self, feed_forward, x)
 
     verify._omlx_router_fused = True
+    verify._omlx_router_original = original
     Qwen3_5BatchInvariantForward._feed_forward = verify
 
 
@@ -781,19 +792,26 @@ def apply_qwen35_moe_router_patch() -> bool:
         def vlm_patched_call(self, x):
             if not router_eligible(x, self.num_experts):
                 return vlm_orig(self, x)
-            # Children by item: this runs for every MoE layer of every decode step.
-            gates = mx.softmax(self["gate"](x), axis=-1, precise=True)
-            inds, scores = fused_router_topk(gates, self.top_k)
-            y = self["switch_mlp"](x, inds)
-            shared_y = self["shared_expert"](x)
-            shared_gate = self["shared_expert_gate"](x)
-            combined = fused_moe_combine(y, scores, shared_y, shared_gate)
-            if combined is not None:
-                return combined
-            y = (y * scores[..., None]).sum(axis=-2)
-            shared_y = mx.sigmoid(shared_gate) * shared_y
-            return y + shared_y
+            try:
+                # Children by item: this runs for every MoE layer of every decode step.
+                gates = mx.softmax(self["gate"](x), axis=-1, precise=True)
+                inds, scores = fused_router_topk(gates, self.top_k)
+                y = self["switch_mlp"](x, inds)
+                shared_y = self["shared_expert"](x)
+                shared_gate = self["shared_expert_gate"](x)
+                combined = fused_moe_combine(y, scores, shared_y, shared_gate)
+                if combined is not None:
+                    return combined
+                y = (y * scores[..., None]).sum(axis=-2)
+                shared_y = mx.sigmoid(shared_gate) * shared_y
+                return y + shared_y
+            except Exception:
+                logger.warning(
+                    "fused MoE router failed; composed fallback", exc_info=True
+                )
+                return vlm_orig(self, x)
 
+        vlm_patched_call._omlx_router_original = vlm_orig
         vcls.__call__ = vlm_patched_call
         vcls._omlx_router_fused = True
 
