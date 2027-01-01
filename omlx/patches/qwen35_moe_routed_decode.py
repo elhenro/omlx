@@ -114,8 +114,11 @@ _BITS = (3, 4, 5, 6, 8)
 _GATE_UP_ROWS = 2  # gate rows (and as many up rows) per simdgroup
 _GATE_UP_SIMDGROUPS = 2
 _DOWN_ROWS = 4  # down rows per simdgroup unless tuned by window width
+# Manual kill switches (tests/troubleshooting). Kernel failures are recorded
+# per plan signature so one bad request does not disable other models/shapes.
 _DISABLED = False
 _PROVEN = False
+_FAILED: dict[tuple, str] = {}
 # Every gate+up simdgroup recomputes its row's selection, so the folded
 # routing's ALU grows with the rows while the launch it saves does not: from
 # four rows on the gate+up launch runs out of ALU headroom and the separate
@@ -125,6 +128,12 @@ WINDOW_MAX_ROWS = 64
 _ROUTER_MAX_ROWS = 32
 _WINDOW_DISABLED = False
 _WINDOW_PROVEN = False
+_WINDOW_FAILED: dict[tuple, str] = {}
+
+
+def reset_failures() -> None:
+    _FAILED.clear()
+    _WINDOW_FAILED.clear()
 
 
 def _down_rows(rows: int) -> int:
@@ -908,6 +917,26 @@ class _Plan(NamedTuple):
     grouped_formats: tuple | None = None
 
 
+def _plan_signature(plan: _Plan) -> tuple:
+    def operands(items):
+        return tuple(
+            (getattr(a, "shape", None), getattr(a, "dtype", None)) for a in items
+        )
+
+    return (
+        plan.hidden,
+        plan.dtype,
+        plan.top_k,
+        plan.fold,
+        operands(plan.gate_up_operands),
+        operands(plan.down_operands),
+        operands(plan.shared_gate_up_operands),
+        operands(plan.shared_down_operands),
+        plan.gate_up_grid,
+        plan.down_threadgroup,
+    )
+
+
 def _mxfp8_activation_dtype(block) -> mx.Dtype | None:
     """Activation dtype for an mxfp8 block whose expert scales are uint8."""
     gate = block.get("gate")
@@ -1126,7 +1155,12 @@ def routed_decode_plan(block, x) -> _Plan | None:
         return None
     # Depth 2 keys the plan on the expert and shared-expert weight arrays.
     plan = cached_per_module(block, "_omlx_routed_decode_plan", _build_plan, depth=2)
-    if plan is None or plan.hidden != hidden or plan.dtype != x.dtype:
+    if (
+        plan is None
+        or plan.hidden != hidden
+        or plan.dtype != x.dtype
+        or _plan_signature(plan) in _FAILED
+    ):
         return None
     return plan
 
@@ -1257,6 +1291,9 @@ def routed_verify_window(block, x):
     plan = cached_per_module(block, "_omlx_routed_decode_plan", _build_plan, depth=2)
     if plan is None or plan.hidden != hidden or plan.dtype != x.dtype or not plan.fold:
         return None
+    signature = _plan_signature(plan)
+    if signature in _WINDOW_FAILED:
+        return None
     gate = block.get("gate")
     if plan.router_logits is None and (
         rows > _ROW_EXACT_MAX_ROWS or not _quantized_ok(gate, nn.QuantizedLinear)
@@ -1291,9 +1328,14 @@ def routed_verify_window(block, x):
             mx.eval(y)
             _WINDOW_PROVEN = True
             logger.info("Qwen MoE fused verify-window experts engaged")
-    except Exception:
-        _WINDOW_DISABLED = True
-        logger.warning("fused verify-window experts failed; verifier fallback", exc_info=True)
+    except Exception as exc:
+        new = signature not in _WINDOW_FAILED
+        _WINDOW_FAILED[signature] = str(exc)
+        if new:
+            logger.warning(
+                "fused verify-window experts failed; verifier fallback",
+                exc_info=True,
+            )
         return None
     return y
 
@@ -1387,6 +1429,7 @@ def apply_qwen35_moe_routed_decode_patch() -> bool:
                 return y.reshape(x.shape)
         if plan is None or not router_eligible(x, self.num_experts):
             return orig_call(self, x)
+        signature = _plan_signature(plan)
         try:
             shared = shared_gate = None
             if not plan.fold:
@@ -1419,12 +1462,14 @@ def apply_qwen35_moe_routed_decode_patch() -> bool:
                 mx.eval(y)
                 _PROVEN = True
                 logger.info("Qwen MoE fused routed-expert decode engaged")
-        except Exception:
-            _DISABLED = True
-            logger.warning(
-                "fused routed-expert decode failed; composed fallback",
-                exc_info=True,
-            )
+        except Exception as exc:
+            new = signature not in _FAILED
+            _FAILED[signature] = str(exc)
+            if new:
+                logger.warning(
+                    "fused routed-expert decode failed; composed fallback",
+                    exc_info=True,
+                )
             return orig_call(self, x)
         return y
 

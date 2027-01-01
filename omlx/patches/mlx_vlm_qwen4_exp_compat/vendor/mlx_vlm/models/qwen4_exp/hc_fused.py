@@ -62,6 +62,7 @@ _NAX_BROKEN = False
 _DECODE_V2 = True
 _KERNELS: dict[str, object] = {}
 _VALIDATED: set[tuple] = set()
+_FAILED: dict[tuple, str] = {}
 _FAILURE_LOGGED = False
 _INELIGIBLE_LOGGED = False
 
@@ -733,6 +734,57 @@ def _ineligible(reason: str) -> bool:
     return False
 
 
+def _failure_key(mode, module, hyper_input, *, write, target_verify=False, nax=True):
+    try:
+        inject = (
+            module.block_inject_weight if "block_inject_weight" in module else None
+        )
+
+        def projection(p):
+            return None if p is None else (
+                getattr(p, "bits", None),
+                getattr(p, "group_size", None),
+            )
+
+        return (
+            mode,
+            hyper_input.dtype,
+            module.hc_count,
+            module.hidden_size,
+            module.hc_lowrank,
+            _rows_of(hyper_input),
+            projection(module.input_mix_weight_down),
+            projection(module.input_mix_weight_up),
+            projection(inject),
+            write is not None,
+            target_verify,
+            nax,
+        )
+    except Exception:
+        return None
+
+
+def _record_failure(key, exc) -> None:
+    global _FAILURE_LOGGED
+    if key is not None:
+        if key in _FAILED:
+            return
+        _FAILED[key] = str(exc)
+    if not _FAILURE_LOGGED:
+        _FAILURE_LOGGED = True
+        logger.warning(
+            "Qwen4 fused hyper-connection kernels failed closed; using the "
+            "canonical path: %s",
+            exc,
+        )
+
+
+def reset_failures() -> None:
+    global _FAILURE_LOGGED
+    _FAILED.clear()
+    _FAILURE_LOGGED = False
+
+
 def _rows_of(hyper_input) -> int | None:
     if not (
         isinstance(hyper_input, mx.array)
@@ -1389,7 +1441,11 @@ def prefill_forward(module, hyper_input, write=None, nax=True):
     ``nax`` the projections run in hc_prefill_nax's kernels where they
     reproduce this path bit for bit.
     """
-    global _FAILURE_LOGGED
+    failure = _failure_key(
+        "prefill", module, hyper_input, write=write, nax=nax
+    )
+    if failure is not None and failure in _FAILED:
+        return None
     try:
         hc, hidden = module.hc_count, module.hidden_size
         width = hc * hidden
@@ -1478,13 +1534,7 @@ def prefill_forward(module, hyper_input, write=None, nax=True):
             return mixed if write is None else (mixed, hyper_input)
         return mixed, hyper_input, injection
     except Exception as exc:  # noqa: BLE001 - optional native path
-        if not _FAILURE_LOGGED:
-            _FAILURE_LOGGED = True
-            logger.warning(
-                "Qwen4 fused hyper-connection kernels failed closed; using the "
-                "canonical path: %s",
-                exc,
-            )
+        _record_failure(failure, exc)
         return None
 
 
@@ -1496,7 +1546,9 @@ def fused_forward(module, hyper_input, write=None):
     stream is the passthrough, and a module without inject weights returns
     ``(mixed, written)``.
     """
-    global _FAILURE_LOGGED
+    failure = _failure_key("fused", module, hyper_input, write=write)
+    if failure is not None and failure in _FAILED:
+        return None
     try:
         hc, hidden, lowrank = module.hc_count, module.hidden_size, module.hc_lowrank
         width = hc * hidden
@@ -1607,13 +1659,7 @@ def fused_forward(module, hyper_input, write=None):
             return mixed if write is None else (mixed, hyper_input)
         return mixed, hyper_input, injection.reshape(batch, seq, hc)
     except Exception as exc:  # noqa: BLE001 - optional native path
-        if not _FAILURE_LOGGED:
-            _FAILURE_LOGGED = True
-            logger.warning(
-                "Qwen4 fused hyper-connection kernels failed closed; using the "
-                "canonical path: %s",
-                exc,
-            )
+        _record_failure(failure, exc)
         return None
 
 
@@ -1945,7 +1991,16 @@ def _nax_dense_up_tail(mix, up, normed, rows: int, hc: int, hidden: int):
 
 
 def dense_forward(module, hyper_input, write=None, target_verify=False, nax=True):
-    global _FAILURE_LOGGED
+    failure = _failure_key(
+        "dense",
+        module,
+        hyper_input,
+        write=write,
+        target_verify=target_verify,
+        nax=nax,
+    )
+    if failure is not None and failure in _FAILED:
+        return None
     try:
         hc, hidden, lowrank = module.hc_count, module.hidden_size, module.hc_lowrank
         width = hc * hidden
@@ -2015,13 +2070,7 @@ def dense_forward(module, hyper_input, write=None, target_verify=False, nax=True
         injection = _inj_act(hc)(inj_out)
         return mixed, hyper_input, injection
     except Exception as exc:  # noqa: BLE001
-        if not _FAILURE_LOGGED:
-            _FAILURE_LOGGED = True
-            logger.warning(
-                "Qwen4 fused hyper-connection kernels failed closed; using the "
-                "canonical path: %s",
-                exc,
-            )
+        _record_failure(failure, exc)
         return None
 
 

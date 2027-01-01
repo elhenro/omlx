@@ -541,6 +541,7 @@ def test_lazy_compilation_failure_returns_canonical_output(
     monkeypatch.setattr(hc_fused, "_DECODE_V2", two_launch)
     monkeypatch.setattr(hc_fused, "_KERNELS", {})
     monkeypatch.setattr(hc_fused, "_VALIDATED", set())
+    monkeypatch.setattr(hc_fused, "_FAILED", {})
     monkeypatch.setattr(hc_fused, "_FAILURE_LOGGED", False)
     monkeypatch.setattr(
         hc_fused,
@@ -853,7 +854,7 @@ def test_module_routes_prefill_rows_through_the_prefill_path(monkeypatch):
 
 @pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
 @pytest.mark.parametrize("path", ["prefill", "decode"])
-def test_transient_failure_preserves_other_models_and_recovers(monkeypatch, path):
+def test_transient_failure_latches_per_signature_and_resets(monkeypatch, path):
     from mlx_vlm.models.qwen4_exp import hc_fused
 
     failed = _module(4, hidden=64)
@@ -863,15 +864,16 @@ def test_transient_failure_preserves_other_models_and_recovers(monkeypatch, path
     expected = failed._forward(inputs)
     mx.eval(expected)
     hook = "_tail" if path == "prefill" else "_kernel_norm_down"
+    failed_hook = Mock(side_effect=RuntimeError("transient failure"))
     with monkeypatch.context() as fault:
-        fault.setattr(
-            hc_fused, hook, Mock(side_effect=RuntimeError("transient failure"))
-        )
+        fault.setattr(hc_fused, hook, failed_hook)
         actual = failed(inputs)
         mx.eval(actual)
     for value, reference in zip(actual, expected):
         assert mx.array_equal(value, reference).item()
 
+    assert hc_fused._FAILED
+    assert failed_hook.call_count == 1
     assert hc_fused.compatible(other, decode)
     assert hc_fused.compatible(failed, decode)
     if path == "prefill":
@@ -882,8 +884,14 @@ def test_transient_failure_preserves_other_models_and_recovers(monkeypatch, path
     monkeypatch.setattr(
         other, "_forward", Mock(side_effect=AssertionError("Unexpected fallback"))
     )
-    mx.eval(failed(inputs))
+    if path == "prefill":
+        assert hc_fused.prefill_forward(failed, inputs) is None
+    else:
+        assert hc_fused.fused_forward(failed, inputs) is None
+    assert failed_hook.call_count == 1
     mx.eval(other(decode, target_verify=True))
+    hc_fused.reset_failures()
+    mx.eval(failed(inputs))
 
 
 @pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")

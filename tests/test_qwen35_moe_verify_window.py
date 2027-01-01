@@ -52,6 +52,8 @@ def _patched(monkeypatch):
     had_flag = "_omlx_routed_decode" in cls.__dict__
     for name in ("_DISABLED", "_PROVEN", "_WINDOW_DISABLED", "_WINDOW_PROVEN"):
         monkeypatch.setattr(routed, name, False)
+    monkeypatch.setattr(routed, "_FAILED", {})
+    monkeypatch.setattr(routed, "_WINDOW_FAILED", {})
     assert routed.apply_qwen35_moe_routed_decode_patch()
     yield
     qwen35_verify_qmm.set_verify_qmm_armed(False)
@@ -314,7 +316,7 @@ def test_kernel_failure_falls_back_to_the_composed_verifier(monkeypatch, engaged
 
     monkeypatch.setattr(routed, "_window_down", broken)
     out = _verify(block, x, window=True)
-    assert engaged[-1] is False and routed._WINDOW_DISABLED
+    assert engaged[-1] is False and routed._WINDOW_FAILED
     assert _same_bits(out, old)
 
 
